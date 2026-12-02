@@ -56,7 +56,9 @@ Target: 4 files per base file, and for KMP only the `-jvm` artifact (5 base file
   still receives every publication. No deviation.
   Checksums need no workflow change: vanniktech 0.37 already publishes only md5/sha1 and no checksums of `.asc`
   (json-schema-ref-parser-kmp 0.9.24 on Central, no extra config). Callers upgrade to 0.37 (C3).
-- **B3 Verify** a Gradle consumer resolves `dsl-kotlin-jvm` from a repository that has no root module (Central after
+- **B3 (done, passes)** Verified 2026-12-02: a Gradle JVM project with a repository holding only the `-jvm`
+  artifacts (root modules removed, Central excluded for `io.zenwave360.*`) resolves `dsl-kotlin-jvm:1.11.0` and its
+  runtime classpath; the `.module` link to the root is not followed. Original task: a Gradle consumer resolves `dsl-kotlin-jvm` from a repository that has no root module (Central after
   this change). If it fails, publish the root module to Central too, or drop the `-jvm` `.module` there.
 - **B4 (done) Docs.** README + `git-publisher-token.md`: the token also needs Contents: write on `zenwave360/maven-releases`,
   and `main` of maven-releases must allow force pushes with lease the same way maven-snapshots does. No deviation.
