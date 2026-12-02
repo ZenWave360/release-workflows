@@ -60,7 +60,7 @@ on:
         type: string
         default: "badges"
       publish-central:
-        description: "Upload the deployment to Maven Central. false (with publish-git-releases true) releases only to the Git repository: the central-publishing-maven-plugin runs with -DskipPublishing=true."
+        description: "Upload the deployment to Maven Central. false (with publish-git-releases true) releases only to the Git repository: central-publishing-maven-plugin runs with -DskipPublishing=true -Dcentral.skipPublishing=true; a caller POM that binds <skipPublishing> to another property must use one of those."
         required: false
         type: boolean
         default: true
@@ -374,8 +374,9 @@ jobs:
       # org.sonatype.central:central-publishing-maven-plugin) only replaces maven-deploy-plugin: its
       # lifecycle participant clears that plugin's executions and binds its own `publish` goal to the
       # deploy phase (same mechanism as mavenplugins/central-publishing-maven-plugin
-      # DeployLifecycleParticipant). It does not delete the project's files. Maven runs a later CLI goal
-      # as its own task segment, after every module has finished the deploy lifecycle, and with no POM
+      # DeployLifecycleParticipant). It does not delete the project's files. The plugin goal is not an aggregator, so Maven puts
+      # it in the same task segment as `deploy`: each module runs its deploy lifecycle and then the goal.
+      # The publisher's reactor transaction pushes once, when the last participant checks in; with no POM
       # binding ParticipantFinder treats every reactor project as a participant. ProjectArtifacts.collect
       # then reads the main artifact, the POM and the attached artifacts (sources, javadoc, .asc) this
       # build already produced, so both repositories get one signing.
@@ -428,8 +429,8 @@ jobs:
           EOF
             args+=(-gs "${settings}")
           fi
-          # `deploy` before the plugin goal: Maven runs task segments in argument order, and the goal
-          # publishes artifacts the deploy lifecycle has already packaged and signed.
+          # `deploy` before the plugin goal: in each module Maven runs the deploy lifecycle first, so the
+          # goal sees artifacts that are already packaged and signed.
           args+=(deploy)
           if [ "${PUBLISH_GIT_RELEASES}" = "true" ]; then
             args+=("io.github.ivangsa:git-maven-publisher-maven-plugin:${GIT_PUBLISHER_VERSION}:deploy")
@@ -443,7 +444,8 @@ jobs:
               echo "::error::publish-central and publish-git-releases are both false: nothing would be published"
               exit 1
             fi
-            args+=(-DskipPublishing=true)
+            # Both: the plugin's own user property, and the property git-maven-publisher's POM binds it to.
+            args+=(-DskipPublishing=true -Dcentral.skipPublishing=true)
           fi
           args+=(-DdeployAtEnd=true -Dmaven.javadoc.skip=false)
           mvn "${args[@]}"

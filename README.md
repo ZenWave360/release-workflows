@@ -229,8 +229,10 @@ the caller's signing signs both.
 
 `release-maven.yml` also takes `publish-central` (default `true`). With
 `publish-central: false` and `publish-git-releases: true` the release goes only
-to the Git repository (`-DskipPublishing=true` for
-central-publishing-maven-plugin); git-maven-publisher's own releases use this.
+to the Git repository (`-DskipPublishing=true -Dcentral.skipPublishing=true` for
+central-publishing-maven-plugin; a caller POM that binds `<skipPublishing>` to
+another property must use one of those). git-maven-publisher's own releases
+use this.
 
 Optional inputs, same defaults on both workflows:
 
