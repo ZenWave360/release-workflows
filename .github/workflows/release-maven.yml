@@ -59,6 +59,11 @@ on:
         required: false
         type: string
         default: "badges"
+      publish-central:
+        description: "Upload the deployment to Maven Central. false (with publish-git-releases true) releases only to the Git repository: the central-publishing-maven-plugin runs with -DskipPublishing=true."
+        required: false
+        type: boolean
+        default: true
       publish-git-releases:
         description: "Also publish this release with git-maven-publisher, in the same Maven invocation as the Central deploy, to git-releases-repository (branch git-releases-branch)."
         required: false
@@ -433,6 +438,13 @@ jobs:
             args+=("-Dgit-publisher.allowReleases=true")
             args+=("-Dgit-publisher.checksumAlgorithms=SHA-1,MD5")
           fi
+          if [ "${PUBLISH_CENTRAL}" != "true" ]; then
+            if [ "${PUBLISH_GIT_RELEASES}" != "true" ]; then
+              echo "::error::publish-central and publish-git-releases are both false: nothing would be published"
+              exit 1
+            fi
+            args+=(-DskipPublishing=true)
+          fi
           args+=(-DdeployAtEnd=true -Dmaven.javadoc.skip=false)
           mvn "${args[@]}"
         env:
@@ -443,6 +455,7 @@ jobs:
           # Empty when publish-git-releases is false, so the token is not in the step environment then.
           GIT_PUBLISHER_TOKEN: ${{ inputs.publish-git-releases && secrets.GIT_PUBLISHER_TOKEN || '' }}
           PUBLISH_GIT_RELEASES: ${{ inputs.publish-git-releases }}
+          PUBLISH_CENTRAL: ${{ inputs.publish-central }}
           GIT_RELEASES_REPOSITORY: ${{ inputs.git-releases-repository }}
           GIT_RELEASES_BRANCH: ${{ inputs.git-releases-branch }}
           GIT_RELEASES_URL: ${{ inputs.git-releases-url }}

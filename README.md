@@ -227,6 +227,11 @@ Gradle runs `publishToMavenCentral` and
 `publishAllPublicationsToGitPublisherRepository` in one `./gradlew` invocation;
 the caller's signing signs both.
 
+`release-maven.yml` also takes `publish-central` (default `true`). With
+`publish-central: false` and `publish-git-releases: true` the release goes only
+to the Git repository (`-DskipPublishing=true` for
+central-publishing-maven-plugin); git-maven-publisher's own releases use this.
+
 Optional inputs, same defaults on both workflows:
 
 - `git-releases-repository` — `https://github.com/zenwave360/maven-releases.git`
