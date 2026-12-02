@@ -89,6 +89,36 @@ on:
         required: false
         type: boolean
         default: false
+      publish-git-releases:
+        description: "Also publish this release with git-maven-publisher, in the same Gradle invocation as publishToMavenCentral, to git-releases-repository (branch git-releases-branch)."
+        required: false
+        type: boolean
+        default: false
+      git-releases-repository:
+        description: "HTTPS URL of the Git repository that holds the releases"
+        required: false
+        type: string
+        default: "https://github.com/zenwave360/maven-releases.git"
+      git-releases-branch:
+        description: "Branch of git-releases-repository that is served as a Maven repository"
+        required: false
+        type: string
+        default: "main"
+      git-releases-url:
+        description: "URL that serves git-releases-branch as a Maven repository. A non-SNAPSHOT git-publisher-version is resolved from here."
+        required: false
+        type: string
+        default: "https://www.zenwave360.io/maven-releases/"
+      git-publisher-version:
+        description: "Version of io.github.ivangsa:git-maven-publisher-gradle-plugin. A -SNAPSHOT is resolved from https://www.zenwave360.io/maven-snapshots/; any other version from git-releases-url."
+        required: false
+        type: string
+        default: "0.1.0-SNAPSHOT"
+      central-publications:
+        description: "Full-match regex (Groovy ==~ / Java String.matches) against Gradle publication names. Non-matching publications are left out of the Maven Central bundle; empty publishes all of them. The Git repository still receives every publication. Callers pass jvm for the Kotlin jvm publication."
+        required: false
+        type: string
+        default: ""
     secrets:
       CENTRAL_USERNAME:
         required: true
@@ -98,6 +128,9 @@ on:
         required: true
       SIGN_KEY_PASS:
         required: true
+      GIT_PUBLISHER_TOKEN:
+        description: "Token with Contents: write on git-releases-repository; required when publish-git-releases is true"
+        required: false
 
 # Default deny: every job gets read-only unless it explicitly declares more.
 permissions:
@@ -330,6 +363,11 @@ jobs:
   # dependencies, the Kotlin/JS toolchain) with all four secrets present. The
   # "no build tool execution while secrets are present" goal holds only up to
   # the environment-approval gate, not inside this job.
+  #
+  # When publish-git-releases is true, that same invocation also runs
+  # publishAllPublicationsToGitPublisherRepository. Signing is the caller's
+  # signAllPublications(), so both repositories get one signature. The token
+  # is set on the step only then (the expression is empty when the input is false).
   # ---------------------------------------------------------------------------
   build-and-publish-central:
     name: Build and publish Maven Central deployment (autoPublish=false)
@@ -363,18 +401,117 @@ jobs:
         with:
           node-version: ${{ inputs.node-version }}
 
+      # git-maven-publisher (https://github.com/ivangsa/git-maven-publisher): the init script applies its
+      # Gradle plugin, resolved like publish-snapshots-gradle.yml, to every project that applies
+      # maven-publish. allowReleases=true. The token reaches Gradle only as GIT_PUBLISHER_TOKEN of this
+      # step; the plugin never writes it into the URL, the Git config, the configuration cache or a log line.
+      # A -SNAPSHOT plugin version is resolved from https://www.zenwave360.io/maven-snapshots/ (fixed while
+      # the default is a snapshot); any other version from git-releases-url.
+      #
+      # central-publications: vanniktech gradle-maven-publish-plugin 0.37.0
+      # (MavenPublishBaseExtension.publishToMavenCentral) names the repository "mavenCentral". For a
+      # release (this workflow) its URL is the local directory build/publishing/mavenCentral, not the
+      # Portal. publishToMavenCentral depends on publishAllPublicationsToMavenCentralRepository, and each
+      # PublishToMavenRepository whose name ends with ToMavenCentralRepository writes one publication
+      # into that directory. PrepareMavenCentralPublishingTask deletes the directory first.
+      # MavenCentralBuildService.close then zips every file still in it (DeploymentFiles.shouldIncludeInDeployment
+      # drops maven-metadata and the extra checksums) and uploads that zip to https://central.sonatype.com.
+      # onlyIf { false } skips the write, so a publication that does not match the regex is absent from
+      # the bundle. git-maven-publisher only participates in tasks named
+      # publish*PublicationToGitPublisherRepository (repository name "gitPublisher"), so a skipped Central
+      # task does not refuse its push. Empty central-publications installs no onlyIf.
       - name: Build and publish to Maven Central (requires manual Publish in the Portal)
         run: |
           set -euo pipefail
+          if [ "${PUBLISH_GIT_RELEASES}" = "true" ] && [ -z "${GIT_PUBLISHER_TOKEN:-}" ]; then
+            echo "::error::publish-git-releases is true but the GIT_PUBLISHER_TOKEN secret is not set"
+            exit 1
+          fi
           chmod +x gradlew
+          init=""
+          if [ "${PUBLISH_GIT_RELEASES}" = "true" ] || [ -n "${CENTRAL_PUBLICATIONS}" ]; then
+            init="${RUNNER_TEMP}/maven-central-releases.init.gradle"
+            : > "${init}"
+          fi
+          if [ "${PUBLISH_GIT_RELEASES}" = "true" ]; then
+            cat >> "${init}" <<'EOF'
+          initscript {
+              def publisherVersion = System.getenv('GIT_PUBLISHER_VERSION')
+              def snapshot = publisherVersion.endsWith('-SNAPSHOT')
+              repositories {
+                  if (snapshot) {
+                      maven {
+                          url = uri('https://www.zenwave360.io/maven-snapshots/')
+                          mavenContent { snapshotsOnly() }
+                      }
+                  } else {
+                      maven {
+                          url = uri(System.getenv('GIT_RELEASES_URL'))
+                          mavenContent { releasesOnly() }
+                      }
+                  }
+                  mavenCentral()
+              }
+              dependencies {
+                  classpath "io.github.ivangsa:git-maven-publisher-gradle-plugin:${publisherVersion}"
+              }
+          }
+          allprojects { Project project ->
+              project.pluginManager.withPlugin('maven-publish') {
+                  project.pluginManager.apply(io.github.ivangsa.gitpublisher.gradle.GitMavenPublisherPlugin)
+                  project.extensions.configure('gitMavenPublisher') {
+                      it.repository = System.getenv('GIT_RELEASES_REPOSITORY')
+                      it.branch = System.getenv('GIT_RELEASES_BRANCH')
+                      it.allowReleases.set(true)
+                  }
+              }
+          }
+          EOF
+          fi
+          if [ -n "${CENTRAL_PUBLICATIONS}" ]; then
+            cat >> "${init}" <<'EOF'
+          allprojects { Project project ->
+              project.tasks.withType(org.gradle.api.publish.maven.tasks.PublishToMavenRepository).configureEach { task ->
+                  task.onlyIf {
+                      if (task.repository?.name != 'mavenCentral') {
+                          return true
+                      }
+                      def pattern = System.getenv('CENTRAL_PUBLICATIONS')
+                      def matches = task.publication.name ==~ pattern
+                      if (!matches) {
+                          task.logger.lifecycle("central-publications: skipping ${task.path} (publication '${task.publication.name}' does not match /${pattern}/)")
+                      }
+                      return matches
+                  }
+              }
+          }
+          EOF
+          fi
           read -r -a GRADLE_ARGS <<< "$GRADLE_ARGUMENTS"
-          ./gradlew build publishToMavenCentral "${GRADLE_ARGS[@]}"
+          gradle_cmd=(./gradlew)
+          if [ -n "${init}" ]; then
+            gradle_cmd+=(-I "${init}")
+          fi
+          gradle_cmd+=(build publishToMavenCentral)
+          if [ "${PUBLISH_GIT_RELEASES}" = "true" ]; then
+            gradle_cmd+=(publishAllPublicationsToGitPublisherRepository)
+          fi
+          gradle_cmd+=("${GRADLE_ARGS[@]}")
+          "${gradle_cmd[@]}"
         env:
           GRADLE_ARGUMENTS: ${{ inputs.gradle-arguments }}
           ORG_GRADLE_PROJECT_mavenCentralUsername: ${{ secrets.CENTRAL_USERNAME }}
           ORG_GRADLE_PROJECT_mavenCentralPassword: ${{ secrets.CENTRAL_TOKEN }}
           ORG_GRADLE_PROJECT_signingInMemoryKey: ${{ secrets.SIGN_KEY }}
           ORG_GRADLE_PROJECT_signingInMemoryKeyPassword: ${{ secrets.SIGN_KEY_PASS }}
+          # Empty when publish-git-releases is false, so the token is not in the step environment then.
+          GIT_PUBLISHER_TOKEN: ${{ inputs.publish-git-releases && secrets.GIT_PUBLISHER_TOKEN || '' }}
+          PUBLISH_GIT_RELEASES: ${{ inputs.publish-git-releases }}
+          GIT_RELEASES_REPOSITORY: ${{ inputs.git-releases-repository }}
+          GIT_RELEASES_BRANCH: ${{ inputs.git-releases-branch }}
+          GIT_RELEASES_URL: ${{ inputs.git-releases-url }}
+          GIT_PUBLISHER_VERSION: ${{ inputs.git-publisher-version }}
+          CENTRAL_PUBLICATIONS: ${{ inputs.central-publications }}
 
   # ---------------------------------------------------------------------------
   # create-github-release: runs AFTER the Central upload succeeded, so a GitHub

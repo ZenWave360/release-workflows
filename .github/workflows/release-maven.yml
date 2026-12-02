@@ -59,6 +59,31 @@ on:
         required: false
         type: string
         default: "badges"
+      publish-git-releases:
+        description: "Also publish this release with git-maven-publisher, in the same Maven invocation as the Central deploy, to git-releases-repository (branch git-releases-branch)."
+        required: false
+        type: boolean
+        default: false
+      git-releases-repository:
+        description: "HTTPS URL of the Git repository that holds the releases"
+        required: false
+        type: string
+        default: "https://github.com/zenwave360/maven-releases.git"
+      git-releases-branch:
+        description: "Branch of git-releases-repository that is served as a Maven repository"
+        required: false
+        type: string
+        default: "main"
+      git-releases-url:
+        description: "URL that serves git-releases-branch as a Maven repository. A non-SNAPSHOT git-publisher-version is resolved from here."
+        required: false
+        type: string
+        default: "https://www.zenwave360.io/maven-releases/"
+      git-publisher-version:
+        description: "Version of io.github.ivangsa:git-maven-publisher-maven-plugin. A -SNAPSHOT is resolved from https://www.zenwave360.io/maven-snapshots/; any other version from git-releases-url."
+        required: false
+        type: string
+        default: "0.1.0-SNAPSHOT"
     secrets:
       CENTRAL_USERNAME:
         required: true
@@ -68,6 +93,9 @@ on:
         required: true
       SIGN_KEY_PASS:
         required: true
+      GIT_PUBLISHER_TOKEN:
+        description: "Token with Contents: write on git-releases-repository; required when publish-git-releases is true"
+        required: false
 
 # Default deny: every job gets read-only unless it explicitly declares more.
 permissions:
@@ -303,6 +331,10 @@ jobs:
   # present" goal holds only up to the environment-approval gate, not inside
   # this job -- mitigated only by the fact that the code being built already
   # passed required-PR review to land on main.
+  #
+  # When publish-git-releases is true, that same invocation also runs
+  # git-maven-publisher:deploy. GIT_PUBLISHER_TOKEN is set on the step only
+  # then (the expression is empty when the input is false).
   # ---------------------------------------------------------------------------
   build-and-publish-central:
     name: Build and publish Maven Central deployment (autoPublish=false)
@@ -332,13 +364,89 @@ jobs:
           mvn-server-repository-origins: |
             central:https://central.sonatype.com
 
+      # git-maven-publisher (https://github.com/ivangsa/git-maven-publisher), goal `deploy`, same
+      # invocation as Central. central-publishing-maven-plugin with extensions=true (zenwave-sdk uses
+      # org.sonatype.central:central-publishing-maven-plugin) only replaces maven-deploy-plugin: its
+      # lifecycle participant clears that plugin's executions and binds its own `publish` goal to the
+      # deploy phase (same mechanism as mavenplugins/central-publishing-maven-plugin
+      # DeployLifecycleParticipant). It does not delete the project's files. Maven runs a later CLI goal
+      # as its own task segment, after every module has finished the deploy lifecycle, and with no POM
+      # binding ParticipantFinder treats every reactor project as a participant. ProjectArtifacts.collect
+      # then reads the main artifact, the POM and the attached artifacts (sources, javadoc, .asc) this
+      # build already produced, so both repositories get one signing.
+      #
+      # The plugin repository goes in a global settings file (-gs): Maven merges it with the user
+      # settings setup-java wrote (server central), so nothing of those is repeated here. A -SNAPSHOT
+      # git-publisher-version is resolved from https://www.zenwave360.io/maven-snapshots/ (fixed while
+      # the default is a snapshot); any other version from git-releases-url. The token is only the
+      # GIT_PUBLISHER_TOKEN env of this step; the plugin never writes it into the URL, the settings
+      # file, the Git config or a log line.
       - name: Build and publish to Maven Central (requires manual Publish in the Portal)
-        run: mvn --batch-mode deploy -DdeployAtEnd=true -Dmaven.javadoc.skip=false
+        run: |
+          set -euo pipefail
+          args=(--batch-mode)
+          if [ "${PUBLISH_GIT_RELEASES}" = "true" ]; then
+            if [ -z "${GIT_PUBLISHER_TOKEN:-}" ]; then
+              echo "::error::publish-git-releases is true but the GIT_PUBLISHER_TOKEN secret is not set"
+              exit 1
+            fi
+            case "${GIT_PUBLISHER_VERSION}" in
+              *-SNAPSHOT)
+                plugin_repo_url="https://www.zenwave360.io/maven-snapshots/"
+                releases_enabled=false
+                snapshots_xml='<snapshots><enabled>true</enabled><updatePolicy>always</updatePolicy></snapshots>'
+                ;;
+              *)
+                plugin_repo_url="${GIT_RELEASES_URL}"
+                releases_enabled=true
+                snapshots_xml='<snapshots><enabled>false</enabled></snapshots>'
+                ;;
+            esac
+            settings="${RUNNER_TEMP}/git-publisher-settings.xml"
+            cat > "${settings}" <<EOF
+          <settings xmlns="http://maven.apache.org/SETTINGS/1.0.0">
+            <profiles>
+              <profile>
+                <id>git-publisher</id>
+                <pluginRepositories>
+                  <pluginRepository>
+                    <id>git-maven-publisher</id>
+                    <url>${plugin_repo_url}</url>
+                    <releases><enabled>${releases_enabled}</enabled></releases>
+                    ${snapshots_xml}
+                  </pluginRepository>
+                </pluginRepositories>
+              </profile>
+            </profiles>
+            <activeProfiles><activeProfile>git-publisher</activeProfile></activeProfiles>
+          </settings>
+          EOF
+            args+=(-gs "${settings}")
+          fi
+          # `deploy` before the plugin goal: Maven runs task segments in argument order, and the goal
+          # publishes artifacts the deploy lifecycle has already packaged and signed.
+          args+=(deploy)
+          if [ "${PUBLISH_GIT_RELEASES}" = "true" ]; then
+            args+=("io.github.ivangsa:git-maven-publisher-maven-plugin:${GIT_PUBLISHER_VERSION}:deploy")
+            args+=("-Dgit-publisher.repository=${GIT_RELEASES_REPOSITORY}")
+            args+=("-Dgit-publisher.branch=${GIT_RELEASES_BRANCH}")
+            args+=("-Dgit-publisher.allowReleases=true")
+            args+=("-Dgit-publisher.checksumAlgorithms=SHA-1,MD5")
+          fi
+          args+=(-DdeployAtEnd=true -Dmaven.javadoc.skip=false)
+          mvn "${args[@]}"
         env:
           MAVEN_USERNAME: ${{ secrets.CENTRAL_USERNAME }}
           MAVEN_PASSWORD: ${{ secrets.CENTRAL_TOKEN }}
           SIGN_KEY: ${{ secrets.SIGN_KEY }}
           SIGN_KEY_PASS: ${{ secrets.SIGN_KEY_PASS }}
+          # Empty when publish-git-releases is false, so the token is not in the step environment then.
+          GIT_PUBLISHER_TOKEN: ${{ inputs.publish-git-releases && secrets.GIT_PUBLISHER_TOKEN || '' }}
+          PUBLISH_GIT_RELEASES: ${{ inputs.publish-git-releases }}
+          GIT_RELEASES_REPOSITORY: ${{ inputs.git-releases-repository }}
+          GIT_RELEASES_BRANCH: ${{ inputs.git-releases-branch }}
+          GIT_RELEASES_URL: ${{ inputs.git-releases-url }}
+          GIT_PUBLISHER_VERSION: ${{ inputs.git-publisher-version }}
 
       # Preserve the coverage generated by this exact immutable release build
       # for the following secretless job. That job alone receives contents:write.

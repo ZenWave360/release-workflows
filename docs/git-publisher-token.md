@@ -1,30 +1,33 @@
 # GIT_PUBLISHER_TOKEN: regenerate and set
 
-`GIT_PUBLISHER_TOKEN` lets CI push snapshots to `zenwave360/maven-snapshots` with
+`GIT_PUBLISHER_TOKEN` lets CI push snapshots to `zenwave360/maven-snapshots` and releases to
+`zenwave360/maven-releases` with
 [git-maven-publisher](https://github.com/ivangsa/git-maven-publisher). It is one fine-grained personal access
 token, stored in two places:
 
 | Where | Used by |
 |---|---|
-| Org secret of `ZenWave360` (all repositories) | every ZenWave360 project with `publish-git-snapshots: true` |
+| Org secret of `ZenWave360` (all repositories) | every ZenWave360 project with `publish-git-snapshots: true` or `publish-git-releases: true` |
 | Environment `git-publisher-snapshots` of `ivangsa/git-maven-publisher` | git-maven-publisher's own snapshots (that repo is outside the org) |
 
-When the token expires, snapshot publishing fails with an authentication error in all of them. Regenerate it, then
+When the token expires, snapshot and release publishing fails with an authentication error. Regenerate it, then
 set the new value in both places.
 
 ## 1. Regenerate the token
 
 Open https://github.com/settings/personal-access-tokens and click the token
-`git-publisher zenwave360/maven-snapshots`, then **Regenerate token**. Pick a new expiration and copy the token
-(GitHub shows it only once).
+`git-publisher zenwave360/maven-snapshots`. Repository access must include both `zenwave360/maven-snapshots` and
+`zenwave360/maven-releases`, each with **Contents: Read and write**. Add `zenwave360/maven-releases` there if it is
+missing (regenerating a token does not change which repositories it can write). Then **Regenerate token** when it
+is expiring. Pick a new expiration and copy the token (GitHub shows it only once).
 
 If the token is gone, create it again with **Generate new token** and these settings:
 
 - Token name: `git-publisher zenwave360/maven-snapshots`
 - Resource owner: `zenwave360`
 - Expiration: 90 days, or a custom date
-- Repository access: **Only select repositories**, `zenwave360/maven-snapshots`
-- Repository permissions: **Contents: Read and write** (Metadata: Read-only is added automatically). Nothing else.
+- Repository access: **Only select repositories**, `zenwave360/maven-snapshots` and `zenwave360/maven-releases`
+- Repository permissions: **Contents: Read and write** on both (Metadata: Read-only is added automatically). Nothing else.
 
 ## 2. Set it in both places
 
@@ -56,5 +59,6 @@ gh run rerun --repo ZenWave360/zenwave-sdk $(gh run list --repo ZenWave360/zenwa
 
 - Branch `main` of `zenwave360/maven-snapshots` must not block force pushes (its ruleset only blocks deletion): every publication replaces the
   branch with one commit, using a force push with lease.
+- Branch `main` of `zenwave360/maven-releases` must allow the same force push with lease (the ruleset may block deletion, not force pushes). A release publication is also one parentless commit pushed with lease.
 - If the org requires approval for fine-grained tokens, approve the request at
   https://github.com/organizations/zenwave360/settings/personal-access-token-requests after step 1.

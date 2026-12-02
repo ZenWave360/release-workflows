@@ -30,10 +30,13 @@ organization").
   Central, npm). Shared by both pipelines below.
 - **`release-maven.yml`** — full pipeline for Maven repos: validate →
   prepare-release (`maven-release-plugin`) → build-and-publish-central
-  (`mvn deploy`) → create-github-release → sync-develop.
+  (`mvn deploy`, and git-maven-publisher in that same invocation when
+  `publish-git-releases` is true) → create-github-release → sync-develop.
 - **`release-gradle.yml`** — full pipeline for Gradle/Kotlin-Multiplatform
   repos: validate → prepare-release (`sed` version bump) →
-  build-and-publish-central (`./gradlew build publishToMavenCentral`) →
+  build-and-publish-central (`./gradlew build publishToMavenCentral`, plus
+  the Git publication in that same invocation when `publish-git-releases`
+  is true; `central-publications` chooses which publications reach Central) →
   create-github-release → publish-npm (optional, OIDC trusted publishing) →
   sync-develop.
 - **`publish-snapshots-maven.yml`** / **`publish-snapshots-gradle.yml`** —
@@ -201,6 +204,81 @@ jobs:
       CENTRAL_TOKEN: ${{ secrets.CENTRAL_TOKEN }}
       SIGN_KEY: ${{ secrets.SIGN_KEY }}
       SIGN_KEY_PASS: ${{ secrets.SIGN_KEY_PASS }}
+```
+
+## Git releases
+
+`release-maven.yml` and `release-gradle.yml` can also publish the release to
+`zenwave360/maven-releases` (branch `main`, served at
+`https://www.zenwave360.io/maven-releases/`) with
+[git-maven-publisher](https://github.com/ivangsa/git-maven-publisher). This is
+off by default. Pass `publish-git-releases: true` and the secret
+`GIT_PUBLISHER_TOKEN: ${{ secrets.GIT_PUBLISHER_TOKEN }}` (the same org secret
+as snapshot publishing; it also needs Contents: write on
+`zenwave360/maven-releases`). To regenerate or extend that token, see
+[docs/git-publisher-token.md](docs/git-publisher-token.md). If the input is
+true and the secret is missing, the publish step fails before the build.
+
+The Git publication runs in the **same build** as the Central upload, so both
+repositories receive the same bytes and `.asc` signatures. Maven runs
+`mvn deploy` and then `git-maven-publisher:deploy` in one invocation
+(`git-publisher.allowReleases=true`, `git-publisher.checksumAlgorithms=SHA-1,MD5`).
+Gradle runs `publishToMavenCentral` and
+`publishAllPublicationsToGitPublisherRepository` in one `./gradlew` invocation;
+the caller's signing signs both.
+
+Optional inputs, same defaults on both workflows:
+
+- `git-releases-repository` — `https://github.com/zenwave360/maven-releases.git`
+- `git-releases-branch` — `main`
+- `git-releases-url` — `https://www.zenwave360.io/maven-releases/`. A
+  `git-publisher-version` that is not a `-SNAPSHOT` is resolved from here.
+- `git-publisher-version` — `0.1.0-SNAPSHOT`. A version ending in `-SNAPSHOT`
+  is resolved from `https://www.zenwave360.io/maven-snapshots/`; any other
+  version from `git-releases-url`.
+
+```yaml
+jobs:
+  release:
+    uses: ZenWave360/release-workflows/.github/workflows/release-maven.yml@<pin-to-full-sha> # vX.Y.Z
+    with:
+      version: ${{ inputs.version }}
+      publish-git-releases: true
+    secrets:
+      CENTRAL_USERNAME: ${{ secrets.CENTRAL_USERNAME }}
+      CENTRAL_TOKEN: ${{ secrets.CENTRAL_TOKEN }}
+      SIGN_KEY: ${{ secrets.SIGN_KEY }}
+      SIGN_KEY_PASS: ${{ secrets.SIGN_KEY_PASS }}
+      GIT_PUBLISHER_TOKEN: ${{ secrets.GIT_PUBLISHER_TOKEN }}
+```
+
+### Gradle: `central-publications`
+
+`release-gradle.yml` takes `central-publications`, a full-match regex (Groovy
+`==~`) against Gradle publication names. Empty, the default, sends every
+publication to Maven Central. `jvm` sends only the publication named `jvm`
+(what KMP callers pass): other publications, including Kotlin/JS and the root
+module, are left out of the Central bundle. They still go to maven-releases
+when `publish-git-releases` is true. The filter applies even when Git
+publishing is off. vanniktech 0.37 writes each Central publication into
+`build/publishing/mavenCentral` and zips that directory at the end of the
+build, so a skipped publish task is absent from the uploaded bundle.
+
+```yaml
+jobs:
+  release:
+    uses: ZenWave360/release-workflows/.github/workflows/release-gradle.yml@<pin-to-full-sha> # vX.Y.Z
+    with:
+      version: ${{ inputs.version }}
+      artifact-id: dsl-kotlin
+      publish-git-releases: true
+      central-publications: jvm
+    secrets:
+      CENTRAL_USERNAME: ${{ secrets.CENTRAL_USERNAME }}
+      CENTRAL_TOKEN: ${{ secrets.CENTRAL_TOKEN }}
+      SIGN_KEY: ${{ secrets.SIGN_KEY }}
+      SIGN_KEY_PASS: ${{ secrets.SIGN_KEY_PASS }}
+      GIT_PUBLISHER_TOKEN: ${{ secrets.GIT_PUBLISHER_TOKEN }}
 ```
 
 ## Example caller: CI + coverage badges (Gradle)

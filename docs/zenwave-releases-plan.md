@@ -41,19 +41,25 @@ Target: 4 files per base file, and for KMP only the `-jvm` artifact (5 base file
 
 ### B. release-workflows (shared pipelines)
 
-- **B1 release-maven.yml.** Inputs `publish-git-releases` (default false), `git-releases-repository`
+- **B1 (done) release-maven.yml.** Inputs `publish-git-releases` (default false), `git-releases-repository`
   (`https://github.com/zenwave360/maven-releases.git`), `git-releases-branch` (`main`), `git-releases-url`
   (`https://www.zenwave360.io/maven-releases/`), `git-publisher-version`; optional secret `GIT_PUBLISHER_TOKEN`.
   The git publication runs in the **same Maven invocation** as the Central deploy (`allowReleases=true`,
-  `checksumAlgorithms=SHA-1,MD5`).
-- **B2 release-gradle.yml.** Same inputs, same Gradle invocation as `publishToMavenCentral`. Plus input
-  `central-publications` (regex on publication names, e.g. `jvm`; empty = all): an init script disables the Central
-  publish tasks of the other publications.
+  `checksumAlgorithms=SHA-1,MD5`). No deviation. A `-SNAPSHOT` `git-publisher-version` (default `0.1.0-SNAPSHOT`)
+  is resolved from `https://www.zenwave360.io/maven-snapshots/`; any other version from `git-releases-url`.
+  Missing token fails the step before `mvn`.
+- **B2 (done) release-gradle.yml.** Same inputs, same Gradle invocation as `publishToMavenCentral`. Plus input
+  `central-publications` (full-match regex, Groovy `==~`, on publication names, e.g. `jvm`; empty = all): an init
+  script sets `onlyIf false` on `PublishToMavenRepository` tasks whose repository name is `mavenCentral` and whose
+  publication name does not match. vanniktech 0.37 writes those tasks into `build/publishing/mavenCentral` and zips
+  that directory at the end of the build, so a skipped task is absent from the Portal bundle. The Git publication
+  still receives every publication. No deviation.
   Checksums need no workflow change: vanniktech 0.37 already publishes only md5/sha1 and no checksums of `.asc`
   (json-schema-ref-parser-kmp 0.9.24 on Central, no extra config). Callers upgrade to 0.37 (C3).
 - **B3 Verify** a Gradle consumer resolves `dsl-kotlin-jvm` from a repository that has no root module (Central after
   this change). If it fails, publish the root module to Central too, or drop the `-jvm` `.module` there.
-- **B4 Docs.** README + `git-publisher-token.md`: the token also needs Contents: write on `zenwave360/maven-releases`.
+- **B4 (done) Docs.** README + `git-publisher-token.md`: the token also needs Contents: write on `zenwave360/maven-releases`,
+  and `main` of maven-releases must allow force pushes with lease the same way maven-snapshots does. No deviation.
 
 ### C. Callers
 
@@ -77,3 +83,10 @@ Target: 4 files per base file, and for KMP only the `-jvm` artifact (5 base file
 ## Not done here (owner supervises)
 
 - The dsl-kotlin release with rules, the zenwave-sdk release.
+
+## Known behaviour
+
+- Git and Central are written in one build but are not atomic. Gradle: the Git push happens during the build, the
+  Central upload when the build closes. Maven: Central deploy first, Git goal after. If one side fails, the version
+  is burnt anyway (git tag exists, maven-releases refuses to overwrite it): release the next patch version.
+- `e2e` (zenwave-sdk) is left out of the Central bundle but still goes to maven-releases (not counted by Central).
