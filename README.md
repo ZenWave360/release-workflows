@@ -288,6 +288,32 @@ jobs:
       GIT_PUBLISHER_TOKEN: ${{ secrets.GIT_PUBLISHER_TOKEN }}
 ```
 
+### Choosing what goes to Central, per library
+
+Each library decides in its own `release.yml` (Gradle) or `pom.xml` (Maven).
+maven-releases always gets everything.
+
+- **Gradle / KMP:** `central-publications` lists publication names.
+  KMP names: `kotlinMultiplatform` (root module), `jvm`, `js`, and one per
+  native target (`linuxX64`, `linuxArm64`, `mingwX64`, `macosX64`,
+  `macosArm64`, ...). `./gradlew tasks --all | grep PublicationToMavenCentralRepository`
+  prints them. Kotlin consumers that depend from `commonMain`, and every
+  non-JVM consumer, need the root module, so publish
+  `kotlinMultiplatform` together with `js` or a native target:
+
+  ```yaml
+  central-publications: jvm                              # JVM consumers only (20 files)
+  central-publications: kotlinMultiplatform|jvm|js       # + Kotlin/JS (64 files)
+  central-publications: kotlinMultiplatform|jvm|js|linuxX64|mingwX64|macosArm64
+  ```
+
+  Each publication is 5 base files (4 with checksums and signature each,
+  20 files); the root module has 6 (24 files).
+- **Maven:** per module in the POM. `<excludeArtifacts>` on
+  `central-publishing-maven-plugin` (zenwave-sdk leaves out `e2e`), or a
+  module property bound to `<skipPublishing>`. `<checksums>required</checksums>`
+  keeps md5 + sha1 only.
+
 ## Example caller: CI + coverage badges (Gradle)
 
 ```yaml
